@@ -327,6 +327,17 @@ impl Run<'_> {
 /// Loads a throwaway PulseAudio/PipeWire sink for the game's sound; its module id. The
 /// game never starts without one: its sound would reach the player's speakers.
 fn load_null_sink() -> Result<String, String> {
+	// One left by a run that died before its cleanup (this run holds the queue, so no
+	// other run uses it): unloaded, not stacked.
+	if let Ok(out) = Command::new("pactl").args(["list", "short", "modules"]).output() {
+		for line in String::from_utf8_lossy(&out.stdout).lines() {
+			let mut fields = line.split('\t');
+			let (Some(id), Some("module-null-sink"), Some(args)) = (fields.next(), fields.next(), fields.next()) else { continue };
+			if args.split_whitespace().any(|a| a == format!("sink_name={NULL_SINK}")) {
+				let _ = Command::new("pactl").args(["unload-module", id]).status();
+			}
+		}
+	}
 	let out = Command::new("pactl")
 		.args(["load-module", "module-null-sink", &format!("sink_name={NULL_SINK}"), "sink_properties=device.description=BbProbeNull"])
 		.output()

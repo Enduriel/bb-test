@@ -1,5 +1,7 @@
 //! The local HTTP server a test's UI part sends to (`BbTest.send` in harness.js): `POST
-//! /send?key=K` with the text as the body. Plain HTTP/1.1, one request per connection.
+//! /send?key=K` with the text as the body. `POST /shot?name=N` (`BbTest.shot`) is
+//! answered once the launch's screenshot `N` is written, or with why it can't be. Plain
+//! HTTP/1.1, one request per connection.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -7,9 +9,12 @@ use std::sync::{Arc, Mutex};
 
 use bb_test_core::output::percent_decode;
 
+use crate::shots::Shots;
+
 pub struct Collector {
 	pub port: u16,
 	messages: Arc<Mutex<Vec<(String, String)>>>,
+	shots: Arc<Mutex<Option<Shots>>>,
 }
 
 impl Collector {
@@ -18,16 +23,22 @@ impl Collector {
 		let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("the UI collector's port: {e}"))?;
 		let port = listener.local_addr().map_err(|e| e.to_string())?.port();
 		let messages = Arc::new(Mutex::new(Vec::new()));
-		let shared = messages.clone();
+		let shots = Arc::new(Mutex::new(None));
+		let shared = (messages.clone(), shots.clone());
 		std::thread::spawn(move || {
 			for stream in listener.incoming().flatten() {
-				let shared = shared.clone();
+				let (messages, shots) = shared.clone();
 				std::thread::spawn(move || {
-					let _ = serve(stream, &shared);
+					let _ = serve(stream, &messages, &shots);
 				});
 			}
 		});
-		Ok(Collector { port, messages })
+		Ok(Collector { port, messages, shots })
+	}
+
+	/// How the running launch's screenshots are taken; none when it can't take any.
+	pub fn shots(&self, shots: Option<Shots>) {
+		*self.shots.lock().expect("not poisoned") = shots;
 	}
 
 	/// The messages received since the last call, in order.
@@ -36,7 +47,7 @@ impl Collector {
 	}
 }
 
-fn serve(stream: TcpStream, messages: &Mutex<Vec<(String, String)>>) -> std::io::Result<()> {
+fn serve(stream: TcpStream, messages: &Mutex<Vec<(String, String)>>, shots: &Mutex<Option<Shots>>) -> std::io::Result<()> {
 	let mut reader = BufReader::new(stream.try_clone()?);
 	let mut request = String::new();
 	reader.read_line(&mut request)?;
@@ -57,19 +68,31 @@ fn serve(stream: TcpStream, messages: &Mutex<Vec<(String, String)>>) -> std::io:
 	let mut words = request.split_whitespace();
 	let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
 	let (path, query) = target.split_once('?').unwrap_or((target, ""));
+	let value = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(percent_decode);
 	let (status, answer) = match (method, path) {
-		("OPTIONS", _) => ("204 No Content", ""),
+		("OPTIONS", _) => ("204 No Content", String::new()),
 		("POST", "/send") => {
-			let key = query
-				.split('&')
-				.find_map(|pair| pair.strip_prefix("key="))
-				.map(percent_decode)
-				.unwrap_or_else(|| "?".to_string());
+			let key = value("key").unwrap_or_else(|| "?".to_string());
 			messages.lock().expect("not poisoned").push((key, String::from_utf8_lossy(&body).into_owned()));
-			("200 OK", "ok")
+			("200 OK", "ok".to_string())
 		}
-		("POST", "/shot") => ("500 Internal Server Error", "this runner takes no screenshots yet"),
-		_ => ("404 Not Found", "no such request"),
+		("POST", "/shot") => {
+			let name = value("name").unwrap_or_default();
+			// The launch's, read now: taking one takes a while, and the lock isn't held for it.
+			let launch = shots.lock().expect("not poisoned").clone();
+			let taken = launch.ok_or_else(|| "this launch takes no screenshots".to_string()).and_then(|shots| shots.take(&name));
+			match taken {
+				Ok(file) => {
+					println!("  screenshot: {}", file.display());
+					("200 OK", "ok".to_string())
+				}
+				Err(why) => {
+					println!("  no screenshot {name}: {why}");
+					("500 Internal Server Error", why)
+				}
+			}
+		}
+		_ => ("404 Not Found", "no such request".to_string()),
 	};
 	let mut stream = stream;
 	write!(
@@ -83,15 +106,32 @@ fn serve(stream: TcpStream, messages: &Mutex<Vec<(String, String)>>) -> std::io:
 mod tests {
 	use super::*;
 
+	fn post(collector: &Collector, target: &str, body: &str) -> String {
+		let mut stream = TcpStream::connect(("127.0.0.1", collector.port)).unwrap();
+		write!(stream, "POST {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+		let mut answer = String::new();
+		stream.read_to_string(&mut answer).unwrap();
+		answer
+	}
+
 	#[test]
 	fn sends() {
 		let collector = Collector::start().unwrap();
-		let mut stream = TcpStream::connect(("127.0.0.1", collector.port)).unwrap();
-		stream.write_all(b"POST /send?key=a%20b HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello").unwrap();
-		let mut answer = String::new();
-		stream.read_to_string(&mut answer).unwrap();
+		let answer = post(&collector, "/send?key=a%20b", "hello");
 		assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
 		assert_eq!(collector.take(), [("a b".to_string(), "hello".to_string())]);
+		assert!(collector.take().is_empty());
+	}
+
+	#[test]
+	fn a_screenshot_is_refused_with_the_reason() {
+		let collector = Collector::start().unwrap();
+		let answer = post(&collector, "/shot?name=menu", "");
+		assert!(answer.starts_with("HTTP/1.1 500") && answer.ends_with("this launch takes no screenshots"), "{answer}");
+		let dir = std::env::temp_dir().join(format!("bb-test-collector-{}", std::process::id()));
+		collector.shots(Some(Shots { dir: dir.join("shots"), gamescope_log: dir.join("launcher.log") }));
+		let answer = post(&collector, "/shot?name=menu", "");
+		assert!(answer.starts_with("HTTP/1.1 500") && answer.contains("display"), "{answer}");
 		assert!(collector.take().is_empty());
 	}
 }

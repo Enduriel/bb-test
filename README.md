@@ -17,8 +17,9 @@ bb-test restore                     # after an interrupted run of the original (
 The game is found in Steam's libraries, or named with `--data` (or `BB_DATA_DIR`).
 
 Each launch gets its own folder under `--out` (default `bb-test-out`): the mods it
-mounted (links), saves, settings and logs, `results/<test>.txt` (each test's lines) and
-`ended.txt` (`done`, or how the launch ended instead). On the modern engine nothing of
+mounted (links), saves, settings and logs, `results/<test>.txt` (each test's lines),
+`shots/` (the screenshots a UI part asked for) and `ended.txt` (`done`, or how the launch
+ended instead). On the modern engine nothing of
 the player's install is changed, and mod settings start at their defaults. `bb`'s fixes of bugs in the game's own scripts
 are off, so the output compares with the original's; `--vanilla-fixes` turns them on.
 

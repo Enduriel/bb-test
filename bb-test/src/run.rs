@@ -12,6 +12,7 @@ use bb_test_core::test_file::{Mode, TestFile};
 
 use crate::collector::Collector;
 use crate::launch::{Ended, Engine};
+use crate::shots::Shots;
 
 pub struct Options {
 	pub tests: Vec<PathBuf>,
@@ -135,7 +136,15 @@ fn run_group(options: &Options, engine: &Engine, collector: Option<&Collector>, 
 	println!("\n{} ({}): {}", dir.display(), group.mode, names.join(", "));
 	let take = || collector.map(Collector::take).unwrap_or_default();
 	take();
-	let launch = engine.launch(dir, &options.mods, &harness.zip(), timeout)?;
+	let shots = engine.gamescope_log(dir).map(|gamescope_log| Shots { dir: dir.join("shots"), gamescope_log });
+	if let Some(collector) = collector {
+		collector.shots(shots);
+	}
+	let launch = engine.launch(dir, &options.mods, &harness.zip(), timeout);
+	if let Some(collector) = collector {
+		collector.shots(None);
+	}
+	let launch = launch?;
 	let output = RunOutput::read(&launch.rows, &take());
 	println!("  log: {}\n  console: {}", launch.log.display(), launch.console.display());
 	for error in &output.errors {

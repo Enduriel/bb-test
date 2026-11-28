@@ -120,8 +120,11 @@ BbTest.run = function ()
   with a UI part, leave `::BbTest.done()` to the JS.
 - `BbTest.snapshot(root, options)` returns the element tree under `root` as JSON, with
   each element's attributes, own text, layout box and computed style.
-- `BbTest.shot(name, then)` asks the runner for a screenshot. Runners that can't take
-  one call `then` with the reason.
+- `BbTest.shot(name, then)` asks the runner for a screenshot of the game's screen, saved
+  as `shots/<name>.png` in the launch's folder (`name`: letters, digits, `_`, `-`, `.`),
+  then calls `then(null)`, or `then(reason)` if none could be taken. The game keeps
+  running meanwhile. Screenshots are taken on the original game (Linux); on the modern
+  engine `then` gets the reason. A screenshot isn't part of the test's output.
 
 A test with a UI part runs in a launch of its own.
 

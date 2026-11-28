@@ -64,6 +64,17 @@ impl Engine {
 		}
 	}
 
+	/// The output of the headless gamescope a launch in `dir` runs in, if its UI part can
+	/// ask for screenshots of it.
+	pub fn gamescope_log(&self, dir: &Path) -> Option<PathBuf> {
+		match self {
+			// Its page can't reach the runner to ask.
+			Engine::Modern(_) => None,
+			#[cfg(target_os = "linux")]
+			Engine::Original(_) => Some(dir.join(crate::original::LAUNCHER_LOG)),
+		}
+	}
+
 	pub fn launch(&self, dir: &Path, mods: &[PathBuf], harness: &[u8], timeout: Duration) -> Result<Launch, String> {
 		match self {
 			Engine::Modern(modern) => modern.launch(dir, mods, harness, timeout),

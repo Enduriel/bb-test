@@ -9,6 +9,7 @@ mod mods;
 #[cfg(target_os = "linux")]
 mod original;
 mod run;
+mod shots;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

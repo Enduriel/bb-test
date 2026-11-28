@@ -47,6 +47,8 @@ use paths::{GAME_EXE, Paths};
 const APP_ID: &str = "365360";
 /// The null sink the game's sound goes to.
 const NULL_SINK: &str = "bb_probe_null";
+/// gamescope's and Proton's output, in a launch's folder.
+pub const LAUNCHER_LOG: &str = "launcher.log";
 /// How long a run waits for its turn with the game.
 const QUEUE_WAIT: Duration = Duration::from_secs(3600);
 /// How long a headless game with no run ahead of ours may stay before it's cleared as a
@@ -91,7 +93,7 @@ impl Original {
 		let before = player_files::untouched(paths)?;
 
 		let mut run = Run::new(paths, !run_mods.is_empty());
-		let console = dir.join("launcher.log");
+		let console = dir.join(LAUNCHER_LOG);
 		let watched = run.start(&run_mods, harness, &console, self.size).and_then(|()| run.watch(timeout));
 		run.clean_up();
 		let mut problems = std::mem::take(&mut run.problems);

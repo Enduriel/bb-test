@@ -73,6 +73,12 @@ impl Ticket {
 	}
 }
 
+/// Whether any run holds or waits for the display: a live ticket in the queue (one of
+/// this process's own counts).
+pub fn busy() -> bool {
+	!live_tickets(Path::new(QUEUE)).is_empty()
+}
+
 /// Whether `held` can be this process's turn: a live ticket in the queue whose process
 /// is one of this one's ancestors (a stale or stray variable names some other's, or one
 /// long gone).

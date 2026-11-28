@@ -23,6 +23,16 @@ pub const APP_ID: u32 = 365_360;
 /// The variable naming Steam's folder.
 pub const STEAM_DIR_VAR: &str = "BB_STEAM_DIR";
 
+/// Steam's own folder (the client's install): `steam_dir` when given, else the one
+/// `steamlocate` finds first. What Proton is told as the client's install
+/// (`STEAM_COMPAT_CLIENT_INSTALL_PATH`) when a runner starts the original through it.
+pub fn client_dir(steam_dir: Option<&Path>) -> Option<PathBuf> {
+	match steam_dir {
+		Some(dir) => Some(dir.to_path_buf()),
+		None => steamlocate::SteamDir::locate().ok().map(|d| d.path().to_path_buf()),
+	}
+}
+
 /// The game's data folders in the libraries of Steam's folder `steam_dir`, or of every
 /// Steam folder found without one, in the order found; what was looked at on the way
 /// goes to `looked` (for the player's message when none is).

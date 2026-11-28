@@ -169,6 +169,12 @@ pub fn steam_data_dir() -> Option<PathBuf> {
 	steam::data_dirs(env_dir(steam::STEAM_DIR_VAR).as_deref(), &mut Vec::new()).into_iter().next()
 }
 
+/// Steam's own folder (`BB_STEAM_DIR`, else the one found): where Proton runs the
+/// original from.
+pub fn steam_client_dir() -> Option<PathBuf> {
+	steam::client_dir(env_dir(steam::STEAM_DIR_VAR).as_deref())
+}
+
 /// The folder a player picked, as the data folder to run, or why it isn't the game's.
 pub fn chosen(folder: &Path) -> Result<PathBuf, String> {
 	layout::data_dir_in(folder).ok_or_else(|| {

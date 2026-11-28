@@ -1,13 +1,12 @@
 //! The installed mods as they are outside runs on the original game, read without
-//! changing anything. A probe runner that launches the original (the earlier probe
-//! runner; bb-test itself doesn't run the original yet) moves the installed files aside
-//! for its run and puts them back afterwards, so what is in `data/` during a run is not
-//! what was installed:
+//! changing anything. A run of the original (bb-test's, or the earlier probe runner's)
+//! moves the installed files aside for its run and puts them back afterwards, so what is
+//! in `data/` during a run is not what was installed:
 //!
 //! - every mod but Modern Hooks is moved from `data/` into [`HELD_MODS`] beside it;
-//! - `--with-mod` copies other zips into `data/` (a mod under development, a held mod),
-//!   each recorded by name in [`WITH_MODS_STATE`] before it lands and removed with its
-//!   record afterwards.
+//! - the mods the run names are copied into `data/` (a mod under development, a held
+//!   mod), each recorded by name in [`WITH_MODS_STATE`] before it lands and removed with
+//!   its record afterwards.
 //!
 //! The readers here see the installed mods whatever phase a run is in: each move is a
 //! rename, every record is written before its move and dropped after its undo, and a
@@ -20,7 +19,7 @@ use std::time::Duration;
 
 /// Where a probe run keeps the installed mods, beside the install's `data/`.
 pub const HELD_MODS: &str = "_bb_probe_held_mods";
-/// The `--with-mod` copies a probe run has put into `data/` (JSON: `[{name, sha256}]`),
+/// The copies a run of the original has put into `data/` (JSON: `[{name, sha256}]`),
 /// beside `data/`.
 pub const WITH_MODS_STATE: &str = "_bb_probe_with_mods.json";
 /// The runners' harness mods (bb-test's, the earlier probe runner's), in `data/` while a
@@ -116,66 +115,12 @@ fn recorded_names(state: &Path) -> io::Result<Vec<String>> {
 		Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
 		Err(e) => return Err(e),
 	};
-	json_names(&text).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a probe run's state", state.display())))
+	let names = crate::json::parse(&text).and_then(|value| {
+		value.as_array()?.iter().map(|record| Some(record.get("name")?.as_str()?.to_string())).collect::<Option<Vec<_>>>()
+	});
+	names.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a probe run's state", state.display())))
 }
 
-/// The string values of the `"name"` keys in a JSON document (the keys and strings are
-/// tokenized, so a value that reads `"name"` is no key).
-fn json_names(text: &str) -> Option<Vec<String>> {
-	let mut names = Vec::new();
-	let mut chars = text.chars().peekable();
-	let mut strings: Vec<String> = Vec::new();
-	let mut key_pending = false;
-	while let Some(c) = chars.next() {
-		match c {
-			'"' => {
-				let s = json_string(&mut chars)?;
-				if key_pending {
-					names.push(s.clone());
-					key_pending = false;
-				}
-				strings.push(s);
-			}
-			':' => key_pending = strings.last().is_some_and(|k| k == "name"),
-			',' | '{' | '}' | '[' | ']' => {
-				key_pending = false;
-				strings.clear();
-			}
-			_ => {}
-		}
-	}
-	Some(names)
-}
-
-/// The rest of a JSON string whose opening quote was read.
-fn json_string(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<String> {
-	let mut s = String::new();
-	let hex4 = |chars: &mut std::iter::Peekable<std::str::Chars>| -> Option<u32> {
-		let digits: String = (0..4).map(|_| chars.next()).collect::<Option<_>>()?;
-		u32::from_str_radix(&digits, 16).ok()
-	};
-	loop {
-		match chars.next()? {
-			'"' => return Some(s),
-			'\\' => match chars.next()? {
-				'n' => s.push('\n'),
-				't' => s.push('\t'),
-				'r' => s.push('\r'),
-				'b' => s.push('\u{8}'),
-				'f' => s.push('\u{c}'),
-				'u' => {
-					let mut code = hex4(chars)?;
-					if (0xd800..0xdc00).contains(&code) && chars.next() == Some('\\') && chars.next() == Some('u') {
-						code = 0x10000 + ((code - 0xd800) << 10) + (hex4(chars)? - 0xdc00);
-					}
-					s.push(char::from_u32(code)?);
-				}
-				other => s.push(other),
-			},
-			c => s.push(c),
-		}
-	}
-}
 
 #[cfg(test)]
 mod tests {
@@ -197,10 +142,15 @@ mod tests {
 
 	#[test]
 	fn the_state_files_names_read() {
-		let text = "[\n {\n  \"name\": \"mod_msu 479 1.9.0 \\u00e9\\\"x\\ud83d\\ude00.zip\",\n  \"sha256\": \"name\"\n }\n]";
-		assert_eq!(json_names(text).unwrap(), ["mod_msu 479 1.9.0 \u{e9}\"x\u{1f600}.zip"]);
-		assert_eq!(json_names("[]").unwrap(), Vec::<String>::new());
-		assert!(json_names("[{\"name\": \"cut").is_none());
+		let dir = game("state");
+		let state = dir.join(WITH_MODS_STATE);
+		std::fs::write(&state, "[\n {\n  \"name\": \"mod_msu \\u00e9.zip\",\n  \"sha256\": \"name\"\n }\n]").unwrap();
+		assert_eq!(recorded_names(&state).unwrap(), ["mod_msu \u{e9}.zip"]);
+		std::fs::write(&state, "[{\"name\": \"cut").unwrap();
+		assert!(recorded_names(&state).is_err());
+		std::fs::remove_file(&state).unwrap();
+		assert!(recorded_names(&state).unwrap().is_empty());
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]

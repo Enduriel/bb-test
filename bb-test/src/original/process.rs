@@ -111,7 +111,7 @@ pub fn kill_game(group: Option<u32>) {
 	}
 	let left = game_pids();
 	if !left.is_empty() {
-		eprintln!("!! game processes still alive after SIGKILL: {left:?}");
+		warn!("!! game processes still alive after SIGKILL: {left:?}");
 	}
 }
 

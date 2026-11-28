@@ -54,7 +54,7 @@ pub fn restore_config(paths: &Paths) -> Result<(), String> {
 	let backup = fs::read(&paths.config_backup).map_err(|e| format!("{}: {e}", paths.config_backup.display()))?;
 	if fs::read(&paths.config).ok().as_deref() != Some(backup.as_slice()) {
 		files::copy_with_time(&paths.config_backup, &paths.config).map_err(|e| format!("{}: {e}", paths.config.display()))?;
-		println!("  restored the player's config.cfg (the run had changed it)");
+		say!("  restored the player's config.cfg (the run had changed it)");
 	}
 	fs::remove_file(&paths.config_backup).map_err(|e| format!("{}: {e}", paths.config_backup.display()))
 }
@@ -83,7 +83,7 @@ pub fn restore_saves(paths: &Paths, force: bool) -> Result<(), String> {
 	let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
 	let age = taken.map_or(f64::INFINITY, |t| now - t);
 	if age > SAVES_RECOVERY_MAX_AGE.as_secs_f64() && !force {
-		eprintln!(
+		warn!(
 			"!! {} is from an interrupted run {:.1} h ago; not restoring it on its own (the player may have saved since). Compare it with savegames/ and resolve it, or run `bb-test restore` to put it back.",
 			backup.display(),
 			age / 3600.0
@@ -119,7 +119,7 @@ pub fn restore_saves(paths: &Paths, force: bool) -> Result<(), String> {
 		}
 	}
 	if !changed.is_empty() {
-		println!("  restored savegames/ (the run had changed: {})", changed.join(", "));
+		say!("  restored savegames/ (the run had changed: {})", changed.join(", "));
 	}
 	fs::remove_dir_all(backup).map_err(|e| err(backup, e))
 }
@@ -147,7 +147,7 @@ pub fn hold_mod_settings(paths: &Paths) -> Result<(), String> {
 		fs::rename(&file, paths.held_settings.join(&name)).map_err(|e| format!("{}: {e}", file.display()))?;
 	}
 	let names: Vec<&str> = records.iter().map(|r| r.name.as_str()).collect();
-	println!("  held {} mod-settings file(s) aside (mods start at their defaults){}", names.len(), list(&names));
+	say!("  held {} mod-settings file(s) aside (mods start at their defaults){}", names.len(), list(&names));
 	Ok(())
 }
 
@@ -166,7 +166,7 @@ pub fn restore_mod_settings(paths: &Paths) -> Result<(), String> {
 	if paths.saves_backup.exists() {
 		// The snapshot was taken while these were held: restoring it would remove them
 		// again as new, so it goes first (a stale one needs `bb-test restore`).
-		eprintln!(
+		warn!(
 			"!! not restoring the held mod-settings files yet: {} is still there (left in {}; `bb-test restore` puts both back)",
 			paths.saves_backup.display(),
 			held.display()
@@ -181,12 +181,12 @@ pub fn restore_mod_settings(paths: &Paths) -> Result<(), String> {
 		if !from.is_file() {
 			// Interrupted between the record and the move: it never left savegames/.
 			if !matches(&to) {
-				eprintln!("!! held mod-settings file {} is neither held nor in savegames/ with its recorded content", record.name);
+				warn!("!! held mod-settings file {} is neither held nor in savegames/ with its recorded content", record.name);
 			}
 			continue;
 		}
 		if !matches(&from) {
-			eprintln!("!! {} differs from its record; left held", from.display());
+			warn!("!! {} differs from its record; left held", from.display());
 			left.push(record.clone());
 			continue;
 		}
@@ -195,7 +195,7 @@ pub fn restore_mod_settings(paths: &Paths) -> Result<(), String> {
 				fs::remove_file(&from).map_err(|e| format!("{}: {e}", from.display()))?;
 				continue;
 			}
-			eprintln!("!! not restoring {}: savegames/ has another file of that name (left in {})", record.name, held.display());
+			warn!("!! not restoring {}: savegames/ has another file of that name (left in {})", record.name, held.display());
 			left.push(record.clone());
 			continue;
 		}
@@ -212,7 +212,7 @@ pub fn restore_mod_settings(paths: &Paths) -> Result<(), String> {
 		})
 		.unwrap_or_default();
 	if !strays.is_empty() {
-		eprintln!("!! {} has files without a record, left alone: {}", held.display(), strays.join(", "));
+		warn!("!! {} has files without a record, left alone: {}", held.display(), strays.join(", "));
 	}
 	if !left.is_empty() || !strays.is_empty() {
 		return files::write_records(state, &left);
@@ -222,7 +222,7 @@ pub fn restore_mod_settings(paths: &Paths) -> Result<(), String> {
 	}
 	let _ = fs::remove_file(state);
 	if !back.is_empty() {
-		println!("  restored the player's mod-settings files: {}", back.join(", "));
+		say!("  restored the player's mod-settings files: {}", back.join(", "));
 	}
 	Ok(())
 }
@@ -289,7 +289,7 @@ pub fn check_untouched(paths: &Paths, before: &Untouched) -> Vec<String> {
 		})
 		.collect();
 	if diff.is_empty() {
-		println!("  checked: data/, savegames/ and config.cfg are as before the run ({} files)", after.len());
+		say!("  checked: data/, savegames/ and config.cfg are as before the run ({} files)", after.len());
 		Vec::new()
 	} else {
 		vec![format!("the player's files aren't as before the run: {}", diff.join(", "))]

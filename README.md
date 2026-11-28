@@ -38,7 +38,8 @@ were before it; a difference fails the launch's tests and is printed with `!!`.
   sound sent to a throwaway null sink. Steam must be running.
 - Runs take turns with every other run of the game on the machine (a queue in
   `/tmp/bb-probe-queue`); a game the player started is waited for, never stopped.
-- Ctrl-C or SIGTERM ends the launch and puts everything back before bb-test exits.
+- Ctrl-C, SIGTERM or a closed terminal ends the launch and puts everything back before
+  bb-test exits; so does a failure in bb-test itself.
 - Test saves must be named `bb_probe_*`; campaigns never autosave.
 
 Tests need the game installed: its files can't be shipped, so they can't run in public

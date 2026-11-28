@@ -1,7 +1,8 @@
-//! Ctrl-C and SIGTERM while a launch runs. The launch runs in a process group of its own
-//! (gamescope and `bb`), which the terminal's Ctrl-C doesn't reach: on one, bb-test ends
-//! that group and waits for it before it exits, so the game display is free again when
-//! its turn in the game queue goes. Outside a launch, the signals end bb-test as usual.
+//! Ctrl-C, SIGTERM and SIGHUP (the terminal closed) while a launch runs. The launch runs
+//! in a process group of its own (gamescope and the game), which the terminal's Ctrl-C
+//! doesn't reach: on one, bb-test ends that group and waits for it before it exits, so
+//! the game display is free again when its turn in the game queue goes. Outside a
+//! launch, the signals end bb-test as usual.
 //!
 //! While a run of the original has the player's files moved ([`Shield`]), a signal never
 //! ends bb-test: it ends the launch, and bb-test puts everything back before it exits. A
@@ -21,7 +22,7 @@ static SHIELDED: AtomicBool = AtomicBool::new(false);
 /// The error a launch ends with when interrupted.
 pub const INTERRUPTED_ERROR: &str = "interrupted";
 
-/// Whether a Ctrl-C or SIGTERM came during a launch.
+/// Whether a Ctrl-C, SIGTERM or SIGHUP came during a launch.
 pub fn interrupted() -> bool {
 	INTERRUPTED.load(Ordering::SeqCst)
 }
@@ -45,9 +46,9 @@ impl Drop for Guard {
 	}
 }
 
-/// While it lives, Ctrl-C and SIGTERM never end bb-test; they only mark it interrupted
-/// (and end a launch's group, if one runs): for the time a run has the player's files
-/// moved, so its cleanup always runs.
+/// While it lives, Ctrl-C, SIGTERM and SIGHUP never end bb-test; they only mark it
+/// interrupted (and end a launch's group, if one runs): for the time a run has the
+/// player's files moved, so its cleanup always runs.
 pub struct Shield(());
 
 impl Shield {
@@ -92,6 +93,7 @@ mod sys {
 	use std::sync::atomic::Ordering;
 
 	// The same numbers on Linux and macOS.
+	const SIGHUP: c_int = 1;
 	const SIGINT: c_int = 2;
 	const SIGKILL: c_int = 9;
 	pub const SIGTERM: c_int = 15;
@@ -114,7 +116,7 @@ mod sys {
 		static ONCE: Once = Once::new();
 		ONCE.call_once(|| {
 			let handler: extern "C" fn(c_int) = on_signal;
-			for sig in [SIGINT, SIGTERM] {
+			for sig in [SIGINT, SIGTERM, SIGHUP] {
 				// SAFETY: the handler only uses async-signal-safe calls and atomics.
 				let before = unsafe { signal(sig, handler as usize) };
 				// A signal bb-test was started ignoring (nohup, a shell's background job)

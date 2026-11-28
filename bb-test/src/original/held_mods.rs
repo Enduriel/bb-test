@@ -89,7 +89,7 @@ pub fn hold(paths: &Paths) -> Result<(), String> {
 	for name in &names {
 		fs::rename(paths.data.join(name), paths.held_mods.join(name)).map_err(|e| format!("holding {name} aside: {e}"))?;
 	}
-	println!("  held {} mod(s) aside; kept Modern Hooks", names.len());
+	say!("  held {} mod(s) aside; kept Modern Hooks", names.len());
 	Ok(())
 }
 
@@ -103,14 +103,14 @@ pub fn restore(paths: &Paths) -> Result<(), String> {
 	for entry in entries {
 		let to = paths.data.join(entry.file_name());
 		if to.exists() {
-			eprintln!("!! not restoring {}: already in data/ (left in {})", entry.file_name().to_string_lossy(), paths.held_mods.display());
+			warn!("!! not restoring {}: already in data/ (left in {})", entry.file_name().to_string_lossy(), paths.held_mods.display());
 			continue;
 		}
 		fs::rename(entry.path(), &to).map_err(|e| format!("restoring {}: {e}", to.display()))?;
 	}
 	if fs::read_dir(&paths.held_mods).map(|mut d| d.next().is_none()).unwrap_or(false) {
 		fs::remove_dir(&paths.held_mods).map_err(|e| format!("{}: {e}", paths.held_mods.display()))?;
-		println!("  mods restored");
+		say!("  mods restored");
 	}
 	Ok(())
 }
@@ -144,8 +144,8 @@ pub fn install(paths: &Paths, mods: &[RunMod]) -> Result<(), String> {
 		}
 		fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))?;
 		match run_mod {
-			RunMod::Installed(_) => println!("  with mod: {name} (installed)"),
-			RunMod::File(path) => println!("  with mod: {name} (from {})", path.display()),
+			RunMod::Installed(_) => say!("  with mod: {name} (installed)"),
+			RunMod::File(path) => say!("  with mod: {name} (from {})", path.display()),
 		}
 	}
 	Ok(())
@@ -165,12 +165,12 @@ pub fn remove(paths: &Paths) -> Result<(), String> {
 			fs::remove_file(&to).map_err(|e| format!("{}: {e}", to.display()))?;
 			removed.push(record.name);
 		} else {
-			eprintln!("!! not removing data/{}: it isn't the run's copy (its content differs); left in place", record.name);
+			warn!("!! not removing data/{}: it isn't the run's copy (its content differs); left in place", record.name);
 		}
 	}
 	let _ = fs::remove_file(&paths.with_mods_state);
 	if !removed.is_empty() {
-		println!("  removed the run's mods from data/: {}", removed.join(", "));
+		say!("  removed the run's mods from data/: {}", removed.join(", "));
 	}
 	Ok(())
 }
@@ -195,7 +195,7 @@ pub fn remove_loose(paths: &Paths) -> Result<(), String> {
 			fs::remove_file(&to).map_err(|e| format!("{}: {e}", to.display()))?;
 			removed.push(rel.to_string());
 		} else {
-			eprintln!("!! not removing {rel}: it isn't the run's copy (its content differs); left in place");
+			warn!("!! not removing {rel}: it isn't the run's copy (its content differs); left in place");
 		}
 	}
 	let mut dirs: Vec<&str> = strings("dirs").into_iter().filter_map(Value::as_str).collect();
@@ -205,12 +205,12 @@ pub fn remove_loose(paths: &Paths) -> Result<(), String> {
 		if fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_none()) {
 			let _ = fs::remove_dir(&dir);
 		} else if dir.exists() {
-			eprintln!("!! not removing the folder {rel}: not empty");
+			warn!("!! not removing the folder {rel}: not empty");
 		}
 	}
 	let _ = fs::remove_file(&paths.with_loose_state);
 	if !removed.is_empty() {
-		println!("  removed an earlier run's loose files: {}", removed.join(", "));
+		say!("  removed an earlier run's loose files: {}", removed.join(", "));
 	}
 	Ok(())
 }

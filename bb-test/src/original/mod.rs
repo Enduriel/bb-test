@@ -9,6 +9,21 @@
 //! (the shared game queue), and an interrupted run's leftovers are put back by the next
 //! one before it starts, or by `bb-test restore`.
 
+/// `println!` and `eprintln!` that never panic: a run's output may be a closed pipe or a
+/// terminal that's gone, and putting the player's files back must go on all the same.
+macro_rules! say {
+	($($arg:tt)*) => {{
+		use std::io::Write;
+		let _ = writeln!(std::io::stdout(), $($arg)*);
+	}};
+}
+macro_rules! warn {
+	($($arg:tt)*) => {{
+		use std::io::Write;
+		let _ = writeln!(std::io::stderr(), $($arg)*);
+	}};
+}
+
 mod files;
 mod held_mods;
 mod paths;
@@ -75,14 +90,14 @@ impl Original {
 		}
 		let before = player_files::untouched(paths)?;
 
-		let mut run = Run { paths, with_mods: !run_mods.is_empty(), child: None, sink: None, problems: Vec::new() };
+		let mut run = Run::new(paths, !run_mods.is_empty());
 		let console = dir.join("launcher.log");
 		let watched = run.start(&run_mods, harness, &console, self.size).and_then(|()| run.watch(timeout));
 		run.clean_up();
 		let mut problems = std::mem::take(&mut run.problems);
 		problems.extend(player_files::check_untouched(paths, &before));
 		for problem in &problems {
-			eprintln!("!! {problem}");
+			warn!("!! {problem}");
 		}
 		let log = dir.join("logs/log.html");
 		if let Err(e) = fs::copy(&paths.log, &log) {
@@ -108,7 +123,7 @@ impl Original {
 		held_mods::remove_loose(paths)?;
 		held_mods::restore(paths)?;
 		if game_queue::busy() {
-			println!("a run holds or waits for the game: its settings and saves are left to it");
+			say!("a run holds or waits for the game: its settings and saves are left to it");
 			return Ok(());
 		}
 		player_files::restore_config(paths)?;
@@ -116,7 +131,7 @@ impl Original {
 		// After the saves: their restore removes what the run wrote.
 		player_files::restore_mod_settings(paths)?;
 		process::kill_wine_leftovers(&paths.prefix());
-		println!("restored");
+		say!("restored");
 		Ok(())
 	}
 }
@@ -130,7 +145,7 @@ fn wait_for_the_game(prefix: &Path, deadline: Instant) -> Result<(), String> {
 		if process::headless_game() {
 			let since = *leftover_since.get_or_insert_with(Instant::now);
 			if since.elapsed() >= LEFTOVER_GRACE {
-				println!("  clearing a headless game left by a dead run");
+				say!("  clearing a headless game left by a dead run");
 				process::kill_game(None);
 				process::kill_wine_leftovers(prefix);
 				leftover_since = None;
@@ -139,7 +154,7 @@ fn wait_for_the_game(prefix: &Path, deadline: Instant) -> Result<(), String> {
 		} else {
 			leftover_since = None;
 			if !said {
-				println!("  Battle Brothers is running; waiting until it's closed");
+				say!("  Battle Brothers is running; waiting until it's closed");
 				said = true;
 			}
 		}
@@ -156,34 +171,34 @@ fn wait_for_the_game(prefix: &Path, deadline: Instant) -> Result<(), String> {
 /// unresolved.
 fn recover(paths: &Paths, with_mods: bool) -> Result<(), String> {
 	if paths.config_backup.exists() {
-		println!("  found config.cfg kept by an interrupted run; restoring it first");
+		say!("  found config.cfg kept by an interrupted run; restoring it first");
 		player_files::restore_config(paths)?;
 	}
 	if paths.saves_backup.exists() {
-		println!("  found savegames/ kept by an interrupted run; restoring it first");
+		say!("  found savegames/ kept by an interrupted run; restoring it first");
 		player_files::restore_saves(paths, false)?;
 		if paths.saves_backup.exists() && with_mods {
 			return Err(format!("{} is still there; resolve it (bb-test restore) before another run with mods", paths.saves_backup.display()));
 		}
 	}
 	if paths.held_settings.exists() || paths.held_settings_state.exists() {
-		println!("  found mod-settings files held by an interrupted run; restoring them first");
+		say!("  found mod-settings files held by an interrupted run; restoring them first");
 		player_files::restore_mod_settings(paths)?;
 		if (paths.held_settings.exists() || paths.held_settings_state.exists()) && with_mods {
 			return Err(format!("{} is still there; resolve it (bb-test restore) before another run with mods", paths.held_settings.display()));
 		}
 	}
 	if paths.with_mods_state.exists() {
-		println!("  found mods copied in by an interrupted run; removing them first");
+		say!("  found mods copied in by an interrupted run; removing them first");
 		held_mods::remove(paths)?;
 	}
 	if paths.with_loose_state.exists() {
-		println!("  found loose files placed by an interrupted run; removing them first");
+		say!("  found loose files placed by an interrupted run; removing them first");
 		held_mods::remove_loose(paths)?;
 	}
 	held_mods::remove_harness(paths);
 	if paths.held_mods.exists() {
-		println!("  found mods held by an interrupted run; restoring them first");
+		say!("  found mods held by an interrupted run; restoring them first");
 		held_mods::restore(paths)?;
 		if paths.held_mods.exists() {
 			return Err(format!("couldn't fully restore {}; resolve it by hand", paths.held_mods.display()));
@@ -192,7 +207,8 @@ fn recover(paths: &Paths, with_mods: bool) -> Result<(), String> {
 	Ok(())
 }
 
-/// One launch's changes to the player's install, undone by [`Run::clean_up`].
+/// One launch's changes to the player's install, undone by [`Run::clean_up`]: when the
+/// launch is over, and also if the run ends some other way (a panic), when it's dropped.
 struct Run<'a> {
 	paths: &'a Paths,
 	/// Whether mods besides Modern Hooks are loaded: the saves are then snapshotted and
@@ -202,10 +218,31 @@ struct Run<'a> {
 	/// The null sink's module.
 	sink: Option<String>,
 	problems: Vec<String>,
+	cleaned_up: bool,
 }
 
-impl Run<'_> {
+impl Drop for Run<'_> {
+	fn drop(&mut self) {
+		self.clean_up();
+		for problem in &self.problems {
+			warn!("!! {problem}");
+		}
+	}
+}
+
+impl<'a> Run<'a> {
+	fn new(paths: &'a Paths, with_mods: bool) -> Run<'a> {
+		Run { paths, with_mods, child: None, sink: None, problems: Vec::new(), cleaned_up: false }
+	}
+
 	fn start(&mut self, mods: &[RunMod], harness: &[u8], console: &Path, size: (u32, u32)) -> Result<(), String> {
+		self.prepare(mods, harness)?;
+		self.spawn(console, size)
+	}
+
+	/// Changes the player's files for the run: the settings kept, the saves snapshotted,
+	/// the installed mods held aside, the run's mods and the harness put in.
+	fn prepare(&mut self, mods: &[RunMod], harness: &[u8]) -> Result<(), String> {
 		let step = |done: Result<(), String>| -> Result<(), String> {
 			done?;
 			if interrupt::interrupted() { Err(interrupt::INTERRUPTED_ERROR.to_string()) } else { Ok(()) }
@@ -217,11 +254,16 @@ impl Run<'_> {
 			// settings the run writes before these come back.
 			step(player_files::hold_mod_settings(paths))?;
 			step(player_files::protect_saves(paths))?;
-			println!("  savegames/ snapshotted (mods are loaded)");
+			say!("  savegames/ snapshotted (mods are loaded)");
 		}
 		step(held_mods::hold(paths))?;
 		step(held_mods::install(paths, mods))?;
-		step(held_mods::place_harness(paths, harness))?;
+		step(held_mods::place_harness(paths, harness))
+	}
+
+	/// Starts the game, hidden and muted.
+	fn spawn(&mut self, console: &Path, size: (u32, u32)) -> Result<(), String> {
+		let paths = self.paths;
 		self.sink = Some(load_null_sink()?);
 		let launcher = fs::File::create(console).map_err(|e| format!("{}: {e}", console.display()))?;
 		let proton = paths.proton()?;
@@ -249,7 +291,7 @@ impl Run<'_> {
 			unsafe { command.pre_exec(move || interrupt::die_with_parent(parent)) };
 		}
 		self.child = Some(command.spawn().map_err(|e| format!("starting gamescope: {e}"))?);
-		println!("  launched hidden and muted; waiting for the tests");
+		say!("  launched hidden and muted; waiting for the tests");
 		Ok(())
 	}
 
@@ -293,16 +335,20 @@ impl Run<'_> {
 		}
 	}
 
-	/// Stops the game and puts back everything [`Run::start`] changed, as far as it got.
-	/// Each step runs even if one before it failed; failures go to `problems`.
+	/// Stops the game and puts back everything [`Run::start`] changed, as far as it got,
+	/// once. Each step runs even if one before it failed; failures go to `problems`.
 	fn clean_up(&mut self) {
+		if std::mem::replace(&mut self.cleaned_up, true) {
+			return;
+		}
 		let paths = self.paths;
-		process::kill_game(self.child.as_ref().map(Child::id));
-		if let Some(child) = &mut self.child {
+		// Only a game this run started: before that, none ran (the run waited for that).
+		if let Some(mut child) = self.child.take() {
+			process::kill_game(Some(child.id()));
 			let _ = child.kill();
 			let _ = child.wait();
+			process::kill_wine_leftovers(&paths.prefix());
 		}
-		process::kill_wine_leftovers(&paths.prefix());
 		let mut check = |done: Result<(), String>| {
 			if let Err(e) = done {
 				self.problems.push(e);
@@ -347,4 +393,38 @@ fn load_null_sink() -> Result<String, String> {
 		return Err(format!("couldn't load a null sink to mute the game: {}", String::from_utf8_lossy(&out.stderr).trim()));
 	}
 	Ok(module)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use player_files::tests::fake;
+
+	#[test]
+	fn a_run_that_panics_still_puts_everything_back() {
+		let (root, paths) = fake("panic");
+		for name in ["mod_modern_hooks-0.7.0.zip", "mod_msu.zip", "mod_other.zip"] {
+			fs::write(paths.data.join(name), name).unwrap();
+		}
+		fs::write(paths.saves.join("campaign.sav"), "mine").unwrap();
+		fs::write(paths.saves.join("MSU#mod_msu#ModSettings.sav"), "settings").unwrap();
+		let before = player_files::untouched(&paths).unwrap();
+		let mods = held_mods::classify(&paths, &[paths.data.join("mod_msu.zip")]).unwrap();
+		let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+			let mut run = Run::new(&paths, true);
+			run.prepare(&mods, b"zip").unwrap();
+			assert!(paths.held_mods.join("mod_other.zip").exists() && paths.data.join(bb_test_core::harness::ZIP_NAME).exists());
+			// What the game and its mods do meanwhile.
+			fs::write(&paths.config, [9u8]).unwrap();
+			fs::write(paths.saves.join("campaign.sav"), "overwritten").unwrap();
+			fs::write(paths.saves.join("MSU#mod_msu#ModSettings.sav"), "defaults").unwrap();
+			panic!("in the middle of a run");
+		}));
+		assert!(unwound.is_err());
+		assert_eq!(player_files::check_untouched(&paths, &before), Vec::<String>::new());
+		for left in [&paths.held_mods, &paths.with_mods_state, &paths.config_backup, &paths.saves_backup, &paths.held_settings, &paths.held_settings_state] {
+			assert!(!left.exists(), "{}", left.display());
+		}
+		fs::remove_dir_all(&root).unwrap();
+	}
 }

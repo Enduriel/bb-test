@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 /// The game's executable, and how its processes are recognized.
 pub const GAME_EXE: &str = "BattleBrothers.exe";
+/// The file in the saves' snapshot that says when it was taken.
+pub const SAVES_STAMP: &str = ".bb_probe_snapshot";
 
 pub struct Paths {
 	/// The game's folder (`.../steamapps/common/Battle Brothers`).
@@ -29,11 +31,17 @@ pub struct Paths {
 	/// The player's settings (a binary file): put back byte for byte after every run.
 	pub config: PathBuf,
 	pub config_backup: PathBuf,
+	/// The copy for `config_backup` as it's made, renamed to it once whole.
+	pub config_backup_partial: PathBuf,
 	/// The player's saves and the mods' settings storages.
 	pub saves: PathBuf,
-	/// The snapshot of `saves` a run with mods takes, and when it took it.
+	/// The snapshot of `saves` a run with mods takes, and when it took it. The stamp is
+	/// written last, so a snapshot without one is incomplete (an older bb-test, or the
+	/// earlier runner, copied straight into `saves_backup`).
 	pub saves_backup: PathBuf,
 	pub saves_stamp: PathBuf,
+	/// The snapshot as it's taken, stamp included, renamed to `saves_backup` once whole.
+	pub saves_backup_partial: PathBuf,
 	/// The mods' settings storages a run holds aside, and their records.
 	pub held_settings: PathBuf,
 	pub held_settings_state: PathBuf,
@@ -65,9 +73,11 @@ impl Paths {
 			log: documents.join("log.html"),
 			config: documents.join("config.cfg"),
 			config_backup: documents.join("config.cfg.bb_probe_backup"),
+			config_backup_partial: documents.join("config.cfg.bb_probe_backup.partial"),
 			saves: documents.join("savegames"),
 			saves_backup: documents.join("savegames.bb_probe_backup"),
-			saves_stamp: documents.join("savegames.bb_probe_backup").join(".bb_probe_snapshot"),
+			saves_stamp: documents.join("savegames.bb_probe_backup").join(SAVES_STAMP),
+			saves_backup_partial: documents.join("savegames.bb_probe_backup.partial"),
 			held_settings: documents.join("_bb_probe_held_settings"),
 			held_settings_state: documents.join("_bb_probe_held_settings.json"),
 			steam: steam.to_path_buf(),

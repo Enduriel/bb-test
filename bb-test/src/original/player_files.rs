@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::files::{self, Record};
-use super::paths::Paths;
+use super::paths::{Paths, SAVES_STAMP};
 
 /// The prefix of the saves the tests make (and may always delete).
 pub const TEST_SAVES: &str = "bb_probe_";
@@ -38,16 +38,28 @@ fn is_mod_settings(name: &str) -> bool {
 	MOD_SETTINGS_PREFIXES.iter().any(|p| name.starts_with(p)) && name.to_lowercase().ends_with(".sav")
 }
 
-/// Keeps a copy of the player's settings for [`restore_config`].
+/// Keeps a copy of the player's settings for [`restore_config`]. The copy is made under
+/// another name and renamed into place once whole, so a backup that's there is complete;
+/// one that fails is dropped (`config.cfg` hasn't changed yet).
 pub fn protect_config(paths: &Paths) -> Result<(), String> {
-	if paths.config.exists() {
-		files::copy_with_time(&paths.config, &paths.config_backup).map_err(|e| format!("{}: {e}", paths.config_backup.display()))?;
+	if !paths.config.exists() {
+		return Ok(());
 	}
-	Ok(())
+	let partial = &paths.config_backup_partial;
+	let kept = files::copy_with_time(&paths.config, partial).and_then(|()| fs::rename(partial, &paths.config_backup));
+	kept.map_err(|e| {
+		let _ = fs::remove_file(partial);
+		format!("{}: {e}", paths.config_backup.display())
+	})
 }
 
 /// Puts the player's settings back as they were before the run, then drops the copy.
 pub fn restore_config(paths: &Paths) -> Result<(), String> {
+	let partial = &paths.config_backup_partial;
+	if partial.exists() {
+		// A copy a run stopped making: never a backup, and config.cfg wasn't changed.
+		fs::remove_file(partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+	}
 	if !paths.config_backup.exists() {
 		return Ok(());
 	}
@@ -60,28 +72,59 @@ pub fn restore_config(paths: &Paths) -> Result<(), String> {
 }
 
 /// Snapshots `savegames/` for [`restore_saves`], without the tests' own saves (a restore
-/// never brings back one deleted meanwhile).
+/// never brings back one deleted meanwhile). It's taken under another name, stamped and
+/// renamed into place once whole, so a snapshot that's there is complete; one that fails
+/// is dropped (`savegames/` hasn't changed yet).
 pub fn protect_saves(paths: &Paths) -> Result<(), String> {
-	let err = |e: std::io::Error| format!("{}: {e}", paths.saves_backup.display());
-	if paths.saves_backup.exists() {
-		fs::remove_dir_all(&paths.saves_backup).map_err(err)?;
+	let (backup, partial) = (&paths.saves_backup, &paths.saves_backup_partial);
+	if backup.exists() {
+		return Err(format!("{} is still there: resolve it first (bb-test restore)", backup.display()));
 	}
-	files::copy_tree(&paths.saves, &paths.saves_backup, &|name| name.starts_with(TEST_SAVES)).map_err(err)?;
-	let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
-	fs::write(&paths.saves_stamp, now.to_string()).map_err(err)
+	let err = |e: std::io::Error| format!("{}: {e}", backup.display());
+	if partial.exists() {
+		fs::remove_dir_all(partial).map_err(err)?;
+	}
+	let taken = files::copy_tree(&paths.saves, partial, &|name| name.starts_with(TEST_SAVES))
+		.and_then(|()| {
+			let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+			fs::write(partial.join(SAVES_STAMP), now.to_string())
+		})
+		.and_then(|()| fs::rename(partial, backup));
+	taken.map_err(|e| {
+		let _ = fs::remove_dir_all(partial);
+		err(e)
+	})
+}
+
+/// When the snapshot of `savegames/` was taken (seconds since the epoch), or none when
+/// it has no stamp: then it's incomplete.
+fn snapshot_taken(paths: &Paths) -> Option<f64> {
+	fs::read_to_string(&paths.saves_stamp).ok().and_then(|t| t.trim().parse::<f64>().ok())
 }
 
 /// Puts `savegames/` back as the snapshot has it, then drops the snapshot. One older
 /// than [`SAVES_RECOVERY_MAX_AGE`] (an interrupted run long ago) is left alone unless
-/// `force`.
+/// `force`. One without its stamp is incomplete and is never restored, even with `force`.
 pub fn restore_saves(paths: &Paths, force: bool) -> Result<(), String> {
-	let backup = &paths.saves_backup;
+	let (backup, partial) = (&paths.saves_backup, &paths.saves_backup_partial);
+	if partial.exists() {
+		// A snapshot a run stopped taking: never restored from, and savegames/ wasn't changed.
+		fs::remove_dir_all(partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+	}
 	if !backup.exists() {
 		return Ok(());
 	}
-	let taken = fs::read_to_string(&paths.saves_stamp).ok().and_then(|t| t.trim().parse::<f64>().ok());
+	let Some(taken) = snapshot_taken(paths) else {
+		// Only an older bb-test (or the earlier probe runner) copied straight into it: the
+		// copy stopped part-way. It may still hold the only copy of a save, so it stays.
+		warn!(
+			"!! {} has no {SAVES_STAMP}: a snapshot that stopped part-way, so savegames/ isn't restored from it. Compare it with savegames/, keep what you need and remove it by hand.",
+			backup.display()
+		);
+		return Ok(());
+	};
 	let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
-	let age = taken.map_or(f64::INFINITY, |t| now - t);
+	let age = now - taken;
 	if age > SAVES_RECOVERY_MAX_AGE.as_secs_f64() && !force {
 		warn!(
 			"!! {} is from an interrupted run {:.1} h ago; not restoring it on its own (the player may have saved since). Compare it with savegames/ and resolve it, or run `bb-test restore` to put it back.",
@@ -163,9 +206,10 @@ pub fn restore_mod_settings(paths: &Paths) -> Result<(), String> {
 	if !held.exists() && !state.exists() {
 		return Ok(());
 	}
-	if paths.saves_backup.exists() {
+	if paths.saves_backup.exists() && snapshot_taken(paths).is_some() {
 		// The snapshot was taken while these were held: restoring it would remove them
-		// again as new, so it goes first (a stale one needs `bb-test restore`).
+		// again as new, so it goes first (a stale one needs `bb-test restore`). An
+		// incomplete one is never restored, so it doesn't hold them.
 		warn!(
 			"!! not restoring the held mod-settings files yet: {} is still there (left in {}; `bb-test restore` puts both back)",
 			paths.saves_backup.display(),
@@ -350,6 +394,69 @@ pub(super) mod tests {
 		assert_eq!(fs::read_to_string(paths.saves.join("a.sav")).unwrap(), "newer");
 		restore_saves(&paths, true).unwrap();
 		assert_eq!(fs::read_to_string(paths.saves.join("a.sav")).unwrap(), "a");
+		fs::remove_dir_all(&root).unwrap();
+	}
+
+	#[test]
+	fn a_snapshot_that_fails_part_way_changes_nothing() {
+		let (root, paths) = fake("failed-snapshot");
+		for i in 0..20 {
+			fs::write(paths.saves.join(format!("campaign{i}.sav")), "mine").unwrap();
+		}
+		// A file the copy can't read, part-way through (a link to nothing fails as root too).
+		std::os::unix::fs::symlink(root.join("gone"), paths.saves.join("campaign10b.sav")).unwrap();
+		assert!(protect_saves(&paths).is_err());
+		assert!(!paths.saves_backup.exists() && !paths.saves_backup_partial.exists());
+		// What a launch's cleanup does next.
+		restore_saves(&paths, true).unwrap();
+		assert_eq!(fs::read_dir(&paths.saves).unwrap().count(), 21);
+		fs::remove_dir_all(&root).unwrap();
+	}
+
+	#[test]
+	fn a_snapshot_stopped_part_way_is_never_restored() {
+		let (root, paths) = fake("partial-snapshot");
+		fs::write(paths.saves.join("a.sav"), "a").unwrap();
+		fs::write(paths.saves.join("b.sav"), "b").unwrap();
+		// A run killed while taking it: what this version leaves...
+		fs::create_dir_all(&paths.saves_backup_partial).unwrap();
+		fs::write(paths.saves_backup_partial.join("a.sav"), "").unwrap();
+		restore_saves(&paths, true).unwrap();
+		assert!(!paths.saves_backup_partial.exists());
+		// ...and what an older one left: no stamp. It's kept, savegames/ left as it is.
+		fs::create_dir_all(&paths.saves_backup).unwrap();
+		fs::write(paths.saves_backup.join("a.sav"), "").unwrap();
+		fs::write(paths.saves.join("MSU#a.sav"), "settings").unwrap();
+		hold_mod_settings(&paths).unwrap();
+		restore_saves(&paths, true).unwrap();
+		restore_mod_settings(&paths).unwrap();
+		assert!(paths.saves_backup.join("a.sav").exists());
+		for (name, content) in [("a.sav", "a"), ("b.sav", "b"), ("MSU#a.sav", "settings")] {
+			assert_eq!(fs::read_to_string(paths.saves.join(name)).unwrap(), content);
+		}
+		assert!(protect_saves(&paths).is_err(), "a run with mods waits until it's resolved");
+		fs::remove_dir_all(&root).unwrap();
+	}
+
+	#[test]
+	fn a_config_backup_that_fails_changes_nothing() {
+		let (root, paths) = fake("failed-config");
+		// The copy can't be made (its name is taken by a folder).
+		fs::create_dir_all(&paths.config_backup_partial).unwrap();
+		assert!(protect_config(&paths).is_err());
+		assert!(!paths.config_backup.exists());
+		fs::remove_dir_all(&paths.config_backup_partial).unwrap();
+		restore_config(&paths).unwrap();
+		assert_eq!(fs::read(&paths.config).unwrap(), [0u8, 1, 2]);
+		// A run killed while making it leaves a part of a copy: dropped, never copied back.
+		fs::write(&paths.config_backup_partial, [0u8]).unwrap();
+		restore_config(&paths).unwrap();
+		assert!(!paths.config_backup_partial.exists());
+		assert_eq!(fs::read(&paths.config).unwrap(), [0u8, 1, 2]);
+		// And one that works is complete.
+		protect_config(&paths).unwrap();
+		assert_eq!(fs::read(&paths.config_backup).unwrap(), [0u8, 1, 2]);
+		assert!(!paths.config_backup_partial.exists());
 		fs::remove_dir_all(&root).unwrap();
 	}
 

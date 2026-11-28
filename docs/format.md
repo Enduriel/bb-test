@@ -36,7 +36,7 @@ Header lines are comments at the start of a line, anywhere in the file:
 - `// mode: menu`: the test runs at the main menu.
 - `// mode: campaign [seed=S]`: the test runs once a new campaign with seed `S` (default
   `probe`) has started: the world is up and paused, the first player banner, default
-  settings. The campaign never autosaves.
+  settings. The campaign never autosaves, and `updateAchievement` does nothing in it, so a test never changes the player's achievements.
 - `// mods: ID, ...`: the Modern Hooks ids of the mods the test needs. The test fails if one
   isn't loaded. Which mods a run loads is the runner's choice (`--mod`).
 - `// compare: exact` (default) or `subset`: with `subset`, the output may have lines the

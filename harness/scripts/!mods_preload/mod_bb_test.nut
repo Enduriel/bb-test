@@ -170,6 +170,9 @@ mod.queue(function() {
 				// such settings, and starts only on that screen's Save. Nobody presses it
 				// here: mark it confirmed, so the campaign starts with the settings as they are.
 				if ("ModSettingsShown" in this.m) this.m.ModSettingsShown = true;
+				// A campaign's scripts report achievements as they play. A test run is not
+				// the player's doing, so nothing of it may reach their account.
+				::updateAchievement <- function( ... ) {};
 				::logInfo("PROBE_CAMPAIGN_START seed=" + ::BbTest.Seed);
 				// The settings table new_campaign_menu_module.parseSettingsFromJS builds. The
 				// name is the earlier runners', which recorded outputs show in places.

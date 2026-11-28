@@ -3,7 +3,9 @@
 
 use crate::test_file::Mode;
 
-/// The harness's file name: it sorts after every mod, so it loads last.
+/// The harness's name, without `.zip`: it sorts after every mod, so it loads last.
+pub const MOD_NAME: &str = "mod_zz_bb_test";
+/// Its file name.
 pub const ZIP_NAME: &str = "mod_zz_bb_test.zip";
 
 const PRELOAD: &str = include_str!("../../harness/scripts/!mods_preload/mod_bb_test.nut");

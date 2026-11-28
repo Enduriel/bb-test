@@ -6,3 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Finding the game's Steam install: Steam's folder, its libraries and the game's in them
+# (`install::steam`). Pinned: what it reads is Steam's own files, whose handling we check
+# against this version.
+steamlocate = "=2.1.1"

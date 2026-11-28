@@ -27,8 +27,8 @@ pub enum Display {
 
 pub struct Modern {
 	pub bb: PathBuf,
-	/// The game's `data` folder, else the one `bb` finds itself.
-	pub data: Option<PathBuf>,
+	/// The game's `data` folder.
+	pub data: PathBuf,
 	pub display: Display,
 	pub size: (u32, u32),
 	/// Whether `bb` applies its fixes of bugs in the game's scripts. Off unless asked
@@ -138,9 +138,7 @@ impl Modern {
 		command.arg("--logs").arg(dir.join("logs"));
 		command.arg("--saves").arg(dir.join("saves"));
 		command.arg("--settings").arg(dir.join("settings.toml"));
-		if let Some(data) = &self.data {
-			command.arg("--data").arg(data);
-		}
+		command.arg("--data").arg(&self.data);
 		// Errors go to the log, never to a window nobody can close.
 		command.env("BB_ERROR_DIALOG", "0");
 		command

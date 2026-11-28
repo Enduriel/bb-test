@@ -16,7 +16,8 @@ Runs the tests on the modern engine's bb and reports a verdict for each.
 
 options:
   --bb PATH         the bb executable (default: bb beside bb-test, else on PATH)
-  --data DIR        the game's data folder (default: the one bb finds)
+  --data DIR        the game's folder or its data folder (default: BB_DATA_DIR, else
+                    Steam's install)
   --mod ZIP|NAME    a mod to load: a zip's path, or a mod in the data folder by file
                     name or unique prefix; repeatable. Modern Hooks is added from the
                     data folder when not named
@@ -89,7 +90,11 @@ fn parse(args: &[String]) -> Result<run::Options, String> {
 		Some(bb) => bb,
 		None => default_bb().ok_or("no bb found beside bb-test or on PATH: name it with --bb")?,
 	};
-	let mods = mods::resolve(&mods, data.as_deref())?;
+	let data = bb_test_core::install::Lookup::from_env(data, None)
+		.find()
+		.map_err(|e| format!("{e}\nName the game's folder with --data."))?
+		.data_dir;
+	let mods = mods::resolve(&mods, Some(&data))?;
 	let engine = modern::Modern { bb, data, display, size, vanilla_fixes };
 	Ok(run::Options { tests, engine, mods, out, timeout, bless })
 }

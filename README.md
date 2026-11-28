@@ -7,9 +7,11 @@ game with the mods you name and a small harness mod, collects each test's lines,
 checks them against the expected output. The format: [docs/format.md](docs/format.md).
 
 ```sh
-bb-test run tests/ --mod mod_msu --mod dist/mod_mine-1.0.0.zip --data "<game>/data"
+bb-test run tests/ --mod mod_msu --mod dist/mod_mine-1.0.0.zip
 bb-test run tests/ --bless          # record each test's output as its .expected.txt
 ```
+
+The game is found in Steam's libraries, or named with `--data` (or `BB_DATA_DIR`).
 
 Each launch gets its own folder under `--out` (default `bb-test-out`): the mods it
 mounted (links), saves, settings and logs. Nothing of the player's install is changed,

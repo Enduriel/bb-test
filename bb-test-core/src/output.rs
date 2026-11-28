@@ -59,7 +59,7 @@ impl RunOutput {
 				}
 			} else if let Some(rest) = text.strip_prefix("PROBE_JS ") {
 				if let Some((key, value)) = chunks.add(rest) {
-					lines.push(normalize(&format!("PROBE {key} = string {}", percent_decode(&value))));
+					lines.push(normalize(&format!("PROBE {} = string {}", percent_decode(&key), percent_decode(&value))));
 				}
 			} else if !row.stack && log_key(text).is_some() {
 				lines.extend(windows.next().unwrap_or_default());
@@ -267,11 +267,15 @@ mod tests {
 			row("info", "PROBE_PART long 0 2 ab"),
 			row("info", "PROBE_PART long 1 2 cd"),
 			row("info", "PROBE_JS dom 0 1 a%20%3Cb%3E%C3%A9"),
+			row("info", "PROBE_JS mh%20%3C%20999 0 1 true"),
 			row("info", "PROBE_PART short 0 2 x"),
 		];
 		let out = RunOutput::read(&rows, &[("sent".to_string(), "t".to_string())]);
 		assert!(!out.done);
-		assert_eq!(lines(&out, ""), ["PROBE long = string abcd", "PROBE dom = string a <b>é", "PROBE sent = string t"]);
+		assert_eq!(
+			lines(&out, ""),
+			["PROBE long = string abcd", "PROBE dom = string a <b>é", "PROBE mh < 999 = string true", "PROBE sent = string t"]
+		);
 	}
 
 	#[test]

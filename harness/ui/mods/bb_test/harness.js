@@ -72,10 +72,12 @@ var BbTest = {
 	{
 		// The game's logger cuts a message at about 3000 bytes: chunks of 2000 leave room for
 		// the "PROBE_JS <key> <i> <n> " in front, as ::BbTest.out() does.
-		var enc = encodeURIComponent(_text);
+		// The key is encoded too: the reader splits the row at spaces, and the log mangles
+		// markup.
+		var key = encodeURIComponent(_key), enc = encodeURIComponent(_text);
 		var size = 2000, n = Math.max(1, Math.ceil(enc.length / size));
 		for (var i = 0; i < n; i++)
-			SQ.call(this.handle, "chunk", [_key, i, n, enc.substr(i * size, size)]);
+			SQ.call(this.handle, "chunk", [key, i, n, enc.substr(i * size, size)]);
 	}
 };
 // Tests written for the earlier probe runners use this name.

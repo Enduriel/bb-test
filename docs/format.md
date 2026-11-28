@@ -134,6 +134,9 @@ test still sees the game as the tests before it in the launch left it, so a camp
 test that changes the world should be the last of its group, or run alone. Tests with a
 UI part, setup or preload files, or `DeferDone` run in a launch of their own.
 
+A test may log its own `PROBE_SECTION <name>` line again (tests written for the earlier
+runners did, from a callback): its later lines continue its section.
+
 ## Results
 
 A test fails when:

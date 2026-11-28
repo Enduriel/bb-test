@@ -80,14 +80,20 @@ fn is_failure(text: &str) -> bool {
 }
 
 /// Lines into sections at each `PROBE_SECTION <name>`; lines before the first go to a
-/// section named "".
+/// section named "". A section named again continues (a test that logs its own name, as
+/// the earlier runners had tests do).
 fn sections(lines: Vec<String>) -> Vec<Section> {
 	let mut sections = vec![Section::default()];
+	let mut current = 0;
 	for line in lines {
 		if let Some(name) = line.strip_prefix(SECTION) {
-			sections.push(Section { name: name.trim().to_string(), ..Section::default() });
+			let name = name.trim();
+			current = sections.iter().position(|s| s.name == name).unwrap_or_else(|| {
+				sections.push(Section { name: name.to_string(), ..Section::default() });
+				sections.len() - 1
+			});
 		} else {
-			let section = sections.last_mut().expect("never empty");
+			let section = &mut sections[current];
 			if is_failure(&line) {
 				section.failures.push(line);
 			} else {
@@ -240,6 +246,19 @@ mod tests {
 		assert_eq!(out.sections[0].failures, ["PROBE_CHECK_FAIL x = integer 1, expected integer 2"]);
 		assert_eq!(lines(&out, "b"), ["PROBE_SECTION_FAIL oops"]);
 		assert_eq!(out.errors, ["some error"]);
+	}
+
+	#[test]
+	fn a_section_named_again_continues() {
+		let rows = [
+			row("info", "PROBE_SECTION a"),
+			row("info", "PROBE x = integer 1"),
+			row("info", "PROBE_SECTION a"),
+			row("info", "PROBE y = integer 2"),
+		];
+		let out = RunOutput::read(&rows, &[]);
+		assert_eq!(out.sections.len(), 1);
+		assert_eq!(lines(&out, "a"), ["PROBE x = integer 1", "PROBE y = integer 2"]);
 	}
 
 	#[test]

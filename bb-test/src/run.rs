@@ -11,11 +11,11 @@ use bb_test_core::output::{self, RunOutput, Section};
 use bb_test_core::test_file::{Mode, TestFile};
 
 use crate::collector::Collector;
-use crate::modern::{self, Ended, Modern};
+use crate::launch::{Ended, Engine};
 
 pub struct Options {
 	pub tests: Vec<PathBuf>,
-	pub engine: Modern,
+	pub engine: Engine,
 	pub mods: Vec<PathBuf>,
 	pub out: PathBuf,
 	/// Seconds a launch may take, over the tests' own and the mode's default.
@@ -36,12 +36,13 @@ pub fn run(options: &Options) -> Result<bool, String> {
 	if tests.is_empty() {
 		return Err("no tests found".to_string());
 	}
-	let collector = if modern::PAGE_REACHES_RUNNER { Some(Collector::start()?) } else { None };
+	let collector = if options.engine.page_reaches_runner() { Some(Collector::start()?) } else { None };
 	let groups = group::groups(&tests);
 	println!(
-		"{} test(s) in {} launch(es); mods: {}",
+		"{} test(s) in {} launch(es) on {}; mods: {}",
 		tests.len(),
 		groups.len(),
+		options.engine.name(),
 		options.mods.iter().filter_map(|m| m.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")
 	);
 	let mut verdicts = Vec::new();
@@ -91,11 +92,16 @@ fn run_group(options: &Options, collector: Option<&Collector>, group: &Group, di
 		println!("  error in the log: {error}");
 	}
 
-	let mut shared = Vec::new();
-	match &launch.ended {
-		Ended::Done => {}
-		Ended::TimedOut => shared.push(format!("the launch timed out after {}s before the tests were done", timeout.as_secs())),
-		Ended::Exited(status) => shared.push(format!("bb exited ({status}) before the tests were done")),
+	let mut shared = launch.problems.clone();
+	let ended = match &launch.ended {
+		Ended::Done => "done".to_string(),
+		Ended::TimedOut => format!("the launch timed out after {}s before the tests were done", timeout.as_secs()),
+		Ended::Exited(how) => format!("{how} before the tests were done"),
+	};
+	// For scripts that read a run's files: `done`, or how the launch ended instead.
+	write_lines(&dir.join("ended.txt"), std::slice::from_ref(&ended))?;
+	if launch.ended != Ended::Done {
+		shared.push(ended);
 	}
 	if !output.begun {
 		shared.push("the tests never started: the harness didn't run (see the log)".to_string());
@@ -117,7 +123,7 @@ fn run_group(options: &Options, collector: Option<&Collector>, group: &Group, di
 			Some(section) => {
 				problems.extend(judge(test, section, options.bless)?);
 				if options.bless {
-					bless(test, section, &mut problems)?;
+					bless(test, section, options.engine.name(), &mut problems)?;
 				}
 				write_lines(&results.join(format!("{}.txt", test.name)), &section.lines)?;
 			}
@@ -156,13 +162,13 @@ fn judge(test: &TestFile, section: &Section, blessing: bool) -> Result<Vec<Strin
 
 /// Writes a test's output as its `.expected.txt`, if it passed otherwise (`problems`
 /// empty): a failure, or a launch that didn't finish, is never recorded as expected.
-fn bless(test: &TestFile, section: &Section, problems: &mut Vec<String>) -> Result<(), String> {
+fn bless(test: &TestFile, section: &Section, engine: &str, problems: &mut Vec<String>) -> Result<(), String> {
 	if !problems.is_empty() {
 		problems.push("not recorded as its expected output: it failed".to_string());
 		return Ok(());
 	}
 	let path = expected_path(test);
-	let mut text = String::from("# recorded by bb-test on the modern engine\n");
+	let mut text = format!("# recorded by bb-test on {engine}\n");
 	text.extend(section.lines.iter().map(|l| format!("{l}\n")));
 	fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -241,13 +247,13 @@ mod tests {
 		let test = test_in(&dir, None);
 		let failing = section(&["PROBE a = integer 1", "PROBE_SECTION_FAIL boom"]);
 		let mut problems = judge(&test, &failing, true).unwrap();
-		bless(&test, &failing, &mut problems).unwrap();
+		bless(&test, &failing, "the modern engine", &mut problems).unwrap();
 		assert_eq!(problems, ["PROBE_SECTION_FAIL boom", "not recorded as its expected output: it failed"]);
 		assert!(!expected_path(&test).exists());
 
 		let passing = section(&["PROBE a = integer 1"]);
 		let mut problems = judge(&test, &passing, true).unwrap();
-		bless(&test, &passing, &mut problems).unwrap();
+		bless(&test, &passing, "the modern engine", &mut problems).unwrap();
 		assert!(problems.is_empty());
 		assert_eq!(fs::read_to_string(expected_path(&test)).unwrap(), "# recorded by bb-test on the modern engine\nPROBE a = integer 1\n");
 		let _ = fs::remove_dir_all(&dir);

@@ -1,5 +1,6 @@
 //! The mods a run loads: `--mod` values resolved to zips, plus Modern Hooks, which the
-//! harness needs.
+//! harness needs. A mod named by name is an installed one, wherever a run of the
+//! original has it for the moment (`bb_test_core::mods_aside`).
 
 use std::path::{Path, PathBuf};
 
@@ -10,14 +11,9 @@ const MODERN_HOOKS: &str = "mod_modern_hooks";
 pub fn resolve(specs: &[String], data: Option<&Path>) -> Result<Vec<PathBuf>, String> {
 	let installed = || -> Result<Vec<PathBuf>, String> {
 		let data = data.ok_or("a mod named by name needs --data, the folder it's in")?;
-		let mut zips: Vec<PathBuf> = std::fs::read_dir(data)
-			.map_err(|e| format!("{}: {e}", data.display()))?
-			.flatten()
-			.map(|e| e.path())
-			.filter(|p| p.extension().is_some_and(|e| e == "zip"))
-			.filter(|p| file_name(p) != bb_test_core::harness::ZIP_NAME)
-			.collect();
-		zips.sort();
+		// The installed ones, also while a run of the original holds them aside.
+		let mut zips = bb_test_core::mods_aside::user_mods(data).map_err(|e| format!("{}: {e}", data.display()))?;
+		zips.sort_by(|a, b| file_name(a).cmp(file_name(b)));
 		Ok(zips)
 	};
 	let mut mods = Vec::new();

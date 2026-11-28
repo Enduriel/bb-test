@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 use bb_test_core::game_queue::Ticket;
 use bb_test_core::log_html::{self, Row};
+use bb_test_core::mods_aside;
 
 use crate::interrupt;
+use crate::launch::{Ended, Launch};
 
 /// Whether the page can reach the runner's HTTP server. Not yet: in `bb`, a request from
 /// the page to `http://127.0.0.1` never completes, so UI parts send through the log.
@@ -42,21 +44,6 @@ fn settings(vanilla_fixes: bool) -> &'static str {
 	if vanilla_fixes { "" } else { "fixes.vanilla = false\n" }
 }
 
-/// How a launch ended.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Ended {
-	Done,
-	TimedOut,
-	Exited(String),
-}
-
-pub struct Launch {
-	pub rows: Vec<Row>,
-	pub ended: Ended,
-	pub log: PathBuf,
-	pub console: PathBuf,
-}
-
 impl Modern {
 	/// Runs `bb` in `dir` (emptied first) with `mods` and the harness mod `harness`, until
 	/// the tests are done, `bb` exits or `timeout` passes.
@@ -66,14 +53,6 @@ impl Modern {
 		}
 		let mods_dir = dir.join("mods");
 		fs::create_dir_all(&mods_dir).map_err(|e| format!("{}: {e}", mods_dir.display()))?;
-		for m in mods {
-			let name = m.file_name().ok_or_else(|| format!("{}: not a file", m.display()))?;
-			let to = mods_dir.join(name);
-			if to.exists() {
-				return Err(format!("two mods named {}", name.to_string_lossy()));
-			}
-			link(m, &to)?;
-		}
 		let harness_path = mods_dir.join(bb_test_core::harness::ZIP_NAME);
 		fs::write(&harness_path, harness).map_err(|e| format!("{}: {e}", harness_path.display()))?;
 		let settings_path = dir.join("settings.toml");
@@ -100,6 +79,16 @@ impl Modern {
 			Display::Gamescope => Some(Ticket::wait(Duration::from_secs(3600))?),
 			Display::Window => None,
 		};
+		// Linked once the turn is ours: a run of the original holds the installed mods
+		// aside while it runs, and puts them back before its turn ends.
+		for m in mods {
+			let name = m.file_name().ok_or_else(|| format!("{}: not a file", m.display()))?;
+			let to = mods_dir.join(name);
+			if to.exists() {
+				return Err(format!("two mods named {}", name.to_string_lossy()));
+			}
+			link(&mods_aside::locate_mod(m), &to)?;
+		}
 		let mut child = command.spawn().map_err(|e| format!("starting {}: {e}", self.bb.display()))?;
 		// Ctrl-C or SIGTERM from here on ends the launch, not only bb-test.
 		let _guard = interrupt::Guard::new(child.id());
@@ -114,14 +103,14 @@ impl Modern {
 				break Ended::Done;
 			}
 			if let Ok(Some(status)) = child.try_wait() {
-				break Ended::Exited(status.to_string());
+				break Ended::Exited(format!("bb exited ({status})"));
 			}
 			if Instant::now() >= deadline {
 				break Ended::TimedOut;
 			}
 		};
 		stop(&mut child);
-		Ok(Launch { rows: read_rows(&log), ended, log, console })
+		Ok(Launch { rows: read_rows(&log), ended, log, console, problems: Vec::new() })
 	}
 
 	fn command(&self, dir: &Path, mods_dir: &Path) -> Command {

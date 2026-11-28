@@ -3,6 +3,10 @@
 //! that group and waits for it before it exits, so the game display is free again when
 //! its turn in the game queue goes. Outside a launch, the signals end bb-test as usual.
 //!
+//! While a run of the original has the player's files moved ([`Shield`]), a signal never
+//! ends bb-test: it ends the launch, and bb-test puts everything back before it exits. A
+//! second one only stops the launch harder (SIGKILL); it can't cut the cleanup short.
+//!
 //! On Linux the launch also gets SIGTERM if bb-test dies some other way (SIGKILL, a
 //! crash): see [`die_with_parent`].
 
@@ -11,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 /// The running launch's process group, or 0.
 static GROUP: AtomicI32 = AtomicI32::new(0);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// Whether a [`Shield`] is up.
+static SHIELDED: AtomicBool = AtomicBool::new(false);
 
 /// The error a launch ends with when interrupted.
 pub const INTERRUPTED_ERROR: &str = "interrupted";
@@ -36,6 +42,26 @@ impl Guard {
 impl Drop for Guard {
 	fn drop(&mut self) {
 		GROUP.store(0, Ordering::SeqCst);
+	}
+}
+
+/// While it lives, Ctrl-C and SIGTERM never end bb-test; they only mark it interrupted
+/// (and end a launch's group, if one runs): for the time a run has the player's files
+/// moved, so its cleanup always runs.
+pub struct Shield(());
+
+impl Shield {
+	pub fn new() -> Shield {
+		#[cfg(unix)]
+		sys::install();
+		SHIELDED.store(true, Ordering::SeqCst);
+		Shield(())
+	}
+}
+
+impl Drop for Shield {
+	fn drop(&mut self) {
+		SHIELDED.store(false, Ordering::SeqCst);
 	}
 }
 
@@ -101,16 +127,17 @@ mod sys {
 	}
 
 	/// Ends the launch's group (the first signal politely, a second at once); with no
-	/// launch running, ends bb-test as the signal would have.
+	/// launch running and no shield up, ends bb-test as the signal would have.
 	extern "C" fn on_signal(sig: c_int) {
 		let group = super::GROUP.load(Ordering::SeqCst);
 		let again = super::INTERRUPTED.swap(true, Ordering::SeqCst);
+		let shielded = super::SHIELDED.load(Ordering::SeqCst);
 		// SAFETY: kill, signal and raise are async-signal-safe.
 		unsafe {
 			if group > 0 {
 				kill(-group, if again { SIGKILL } else { SIGTERM });
 			}
-			if group <= 0 || again {
+			if !shielded && (group <= 0 || again) {
 				signal(sig, SIG_DFL);
 				raise(sig);
 			}

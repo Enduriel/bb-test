@@ -112,22 +112,24 @@ impl Original {
 		Ok(Launch { rows, ended, log, console, problems })
 	}
 
-	/// Puts back what interrupted runs left: the mods, the run's copies and harness, and,
-	/// when no run holds or waits for the game, the settings, saves and mod settings,
-	/// whatever their age, then stops what Wine left.
+	/// Puts back what interrupted runs left: the mods, the run's copies and harness, the
+	/// settings, saves and mod settings, whatever their age, then stops what Wine left.
+	/// Refused while a run holds or waits for the game: what's there is that run's, and
+	/// it puts it back itself. It holds the queue meanwhile, so none starts.
 	pub fn restore(&self) -> Result<(), String> {
 		if !process::game_pids().is_empty() {
 			return Err("the game is running; close it first".to_string());
 		}
+		let refused = || "a run of the game holds or waits for its turn (the game queue): it puts back what it changed itself; run `bb-test restore` once it's done".to_string();
+		if game_queue::busy() {
+			return Err(refused());
+		}
+		let _turn = Ticket::wait(Duration::ZERO).map_err(|_| refused())?;
 		let paths = &self.paths;
 		held_mods::remove_harness(paths);
 		held_mods::remove(paths)?;
 		held_mods::remove_loose(paths)?;
 		held_mods::restore(paths)?;
-		if game_queue::busy() {
-			say!("a run holds or waits for the game: its settings and saves are left to it");
-			return Ok(());
-		}
 		player_files::restore_config(paths)?;
 		player_files::restore_saves(paths, true)?;
 		// After the saves: their restore removes what the run wrote.

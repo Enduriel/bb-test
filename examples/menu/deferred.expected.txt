@@ -1,0 +1,3 @@
+# recorded by bb-test on the modern engine
+PROBE before = integer 1
+PROBE after = integer 2

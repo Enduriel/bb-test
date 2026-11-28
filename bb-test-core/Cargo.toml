@@ -1,0 +1,8 @@
+[package]
+name = "bb-test-core"
+description = "Battle Brothers mod tests: the test format, the harness mod and reading a run's output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

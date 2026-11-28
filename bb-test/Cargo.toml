@@ -1,0 +1,9 @@
+[package]
+name = "bb-test"
+description = "Runs Battle Brothers mod tests on the original game and on the modern engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bb-test-core = { path = "../bb-test-core" }

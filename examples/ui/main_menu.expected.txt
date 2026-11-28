@@ -1,0 +1,3 @@
+# recorded by bb-test on the modern engine
+PROBE squirrel side = string ran
+PROBE page = string coui://ui/main.html

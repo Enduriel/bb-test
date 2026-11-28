@@ -46,6 +46,15 @@ impl Engine {
 		}
 	}
 
+	/// Its short name, as `--engine` takes it.
+	pub fn id(&self) -> &'static str {
+		match self {
+			Engine::Modern(_) => "modern",
+			#[cfg(target_os = "linux")]
+			Engine::Original(_) => "original",
+		}
+	}
+
 	/// Whether a test's UI part can reach the runner's HTTP server.
 	pub fn page_reaches_runner(&self) -> bool {
 		match self {

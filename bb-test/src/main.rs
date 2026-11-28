@@ -25,7 +25,10 @@ restore: puts back what an interrupted run of the original left changed in the
 
 options:
   --engine E        modern (default): the modern engine's bb; original: the original
-                    game (Linux, through Steam's Proton; Steam must be running)
+                    game (Linux, through Steam's Proton; Steam must be running); both:
+                    the original, then bb, and each test's output compared between them
+  --divergences F   with --engine both: the known differences between the engines
+                    (lines `test | key | reason`, docs/format.md); repeatable
   --bb PATH         the bb executable (default: bb beside bb-test, else on PATH)
   --data DIR        the game's folder or its data folder (default: BB_DATA_DIR, else
                     Steam's install)
@@ -76,10 +79,12 @@ fn parse(args: &[String]) -> Result<run::Options, String> {
 	let mut tests = Vec::new();
 	let (mut bb, mut data, mut out, mut timeout, mut size) = (None, None, PathBuf::from("bb-test-out"), None, (1280, 720));
 	let (mut mods, mut window, mut bless, mut vanilla_fixes, mut engine) = (Vec::new(), false, false, false, "modern".to_string());
+	let mut divergences = Vec::new();
 	while let Some(arg) = args.next() {
 		let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
 		match arg.as_str() {
 			"--engine" => engine = value()?.clone(),
+			"--divergences" => divergences.push(PathBuf::from(value()?)),
 			"--bb" => bb = Some(PathBuf::from(value()?)),
 			"--data" => data = Some(PathBuf::from(value()?)),
 			"--mod" => mods.push(value()?.clone()),
@@ -104,30 +109,40 @@ fn parse(args: &[String]) -> Result<run::Options, String> {
 	}
 	let data = find_data(data)?;
 	let mods = mods::resolve(&mods, Some(&data))?;
-	let engine = match engine.as_str() {
-		"modern" => {
-			let display = if !window && cfg!(target_os = "linux") && on_path("gamescope").is_some() {
-				modern::Display::Gamescope
-			} else {
-				modern::Display::Window
-			};
-			let bb = match bb {
-				Some(bb) => bb,
-				None => default_bb().ok_or("no bb found beside bb-test or on PATH: name it with --bb")?,
-			};
-			Engine::Modern(modern::Modern { bb, data, display, size, vanilla_fixes })
-		}
+	let modern = |data: PathBuf| -> Result<Engine, String> {
+		let display = if !window && cfg!(target_os = "linux") && on_path("gamescope").is_some() {
+			modern::Display::Gamescope
+		} else {
+			modern::Display::Window
+		};
+		let bb = match &bb {
+			Some(bb) => bb.clone(),
+			None => default_bb().ok_or("no bb found beside bb-test or on PATH: name it with --bb")?,
+		};
+		Ok(Engine::Modern(modern::Modern { bb, data, display, size, vanilla_fixes }))
+	};
+	let engines = match engine.as_str() {
+		"modern" => vec![modern(data)?],
 		"original" => {
 			for (given, flag) in [(window, "--window"), (vanilla_fixes, "--vanilla-fixes"), (bb.is_some(), "--bb")] {
 				if given {
 					return Err(format!("{flag} is for the modern engine"));
 				}
 			}
-			original(&data, size)?
+			vec![original(&data, size)?]
 		}
-		other => return Err(format!("--engine modern or original, not {other}")),
+		"both" => {
+			if bless {
+				return Err("--bless records one engine's output: name it with --engine".to_string());
+			}
+			vec![original(&data, size)?, modern(data)?]
+		}
+		other => return Err(format!("--engine modern, original or both, not {other}")),
 	};
-	Ok(run::Options { tests, engine, mods, out, timeout, bless })
+	if !divergences.is_empty() && engines.len() < 2 {
+		return Err("--divergences lists differences between the engines: it needs --engine both".to_string());
+	}
+	Ok(run::Options { tests, engines, divergences, mods, out, timeout, bless })
 }
 
 fn find_data(data: Option<PathBuf>) -> Result<PathBuf, String> {

@@ -15,7 +15,10 @@ use crate::launch::{Ended, Engine};
 
 pub struct Options {
 	pub tests: Vec<PathBuf>,
-	pub engine: Engine,
+	/// One engine, or both: then each test's output is also compared between them.
+	pub engines: Vec<Engine>,
+	/// The known differences between the engines (`divergences.txt` files).
+	pub divergences: Vec<PathBuf>,
 	pub mods: Vec<PathBuf>,
 	pub out: PathBuf,
 	/// Seconds a launch may take, over the tests' own and the mode's default.
@@ -28,6 +31,8 @@ pub struct Options {
 struct Verdict {
 	name: String,
 	problems: Vec<String>,
+	/// Its lines, if it ran.
+	lines: Option<Vec<String>>,
 }
 
 /// Runs the tests; returns whether all passed.
@@ -36,19 +41,38 @@ pub fn run(options: &Options) -> Result<bool, String> {
 	if tests.is_empty() {
 		return Err("no tests found".to_string());
 	}
-	let collector = if options.engine.page_reaches_runner() { Some(Collector::start()?) } else { None };
+	let divergences = Divergences::read(&options.divergences.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
+	let collector = if options.engines.iter().any(Engine::page_reaches_runner) { Some(Collector::start()?) } else { None };
 	let groups = group::groups(&tests);
-	println!(
-		"{} test(s) in {} launch(es) on {}; mods: {}",
-		tests.len(),
-		groups.len(),
-		options.engine.name(),
-		options.mods.iter().filter_map(|m| m.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")
-	);
+	let both = options.engines.len() > 1;
 	let mut verdicts = Vec::new();
-	for (i, group) in groups.iter().enumerate() {
-		verdicts.extend(run_group(options, collector.as_ref(), group, &options.out.join(format!("launch-{}", i + 1)))?);
+	let mut per_engine = Vec::new();
+	for engine in &options.engines {
+		println!(
+			"{} test(s) in {} launch(es) on {}; mods: {}",
+			tests.len(),
+			groups.len(),
+			engine.name(),
+			options.mods.iter().filter_map(|m| m.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")
+		);
+		let out = if both { options.out.join(engine.id()) } else { options.out.clone() };
+		let collector = collector.as_ref().filter(|_| engine.page_reaches_runner());
+		let mut these = Vec::new();
+		for (i, group) in groups.iter().enumerate() {
+			these.extend(run_group(options, engine, collector, group, &out.join(format!("launch-{}", i + 1)))?);
+		}
+		per_engine.push(these);
+		println!();
 	}
+	if let [first, second] = &per_engine[..] {
+		verdicts.extend(compare_engines(&tests, first, second, [options.engines[0].id(), options.engines[1].id()], &divergences));
+	}
+	for (engine, these) in options.engines.iter().zip(&mut per_engine) {
+		for verdict in these.iter_mut().filter(|_| both) {
+			verdict.name = format!("{} on {}", verdict.name, engine.id());
+		}
+	}
+	verdicts.splice(0..0, per_engine.into_iter().flatten());
 	let failed: Vec<&Verdict> = verdicts.iter().filter(|v| !v.problems.is_empty()).collect();
 	println!("\n{} passed, {} failed", verdicts.len() - failed.len(), failed.len());
 	for verdict in &failed {
@@ -60,7 +84,33 @@ pub fn run(options: &Options) -> Result<bool, String> {
 	Ok(failed.is_empty())
 }
 
-fn run_group(options: &Options, collector: Option<&Collector>, group: &Group, dir: &Path) -> Result<Vec<Verdict>, String> {
+/// Each test's lines on the first engine compared with the second's, as one verdict a test.
+fn compare_engines(tests: &[TestFile], first: &[Verdict], second: &[Verdict], engines: [&str; 2], divergences: &Divergences) -> Vec<Verdict> {
+	let mut verdicts = Vec::new();
+	let mut compared = std::collections::BTreeSet::new();
+	let lines = |verdicts: &[Verdict], name: &str| verdicts.iter().find(|v| v.name == name).and_then(|v| v.lines.clone());
+	for test in tests {
+		let name = format!("{} ({} vs {})", test.name, engines[0], engines[1]);
+		let (Some(theirs), Some(ours)) = (lines(first, &test.name), lines(second, &test.name)) else {
+			verdicts.push(Verdict { name, problems: vec!["not compared: it didn't run on both".to_string()], lines: None });
+			continue;
+		};
+		let probe = |lines: &[String]| -> Vec<String> { lines.iter().filter(|l| l.starts_with("PROBE ")).cloned().collect() };
+		let mut report = Report::default();
+		compare::compare(&test.name, &probe(&theirs), &probe(&ours), test.compare, divergences, engines[0], &mut report);
+		compared.insert(test.name.clone());
+		let mut problems = report.mismatches;
+		problems.extend(report.stale);
+		verdicts.push(Verdict { name, problems, lines: None });
+	}
+	let unused = divergences.unused_globs(&compared);
+	if !unused.is_empty() {
+		verdicts.push(Verdict { name: "the divergence list".to_string(), problems: unused, lines: None });
+	}
+	verdicts
+}
+
+fn run_group(options: &Options, engine: &Engine, collector: Option<&Collector>, group: &Group, dir: &Path) -> Result<Vec<Verdict>, String> {
 	let alone = group.alone();
 	let read = |path: &Option<PathBuf>| -> Result<Option<String>, String> {
 		path.as_ref().map(|p| fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))).transpose()
@@ -85,7 +135,7 @@ fn run_group(options: &Options, collector: Option<&Collector>, group: &Group, di
 	println!("\n{} ({}): {}", dir.display(), group.mode, names.join(", "));
 	let take = || collector.map(Collector::take).unwrap_or_default();
 	take();
-	let launch = options.engine.launch(dir, &options.mods, &harness.zip(), timeout)?;
+	let launch = engine.launch(dir, &options.mods, &harness.zip(), timeout)?;
 	let output = RunOutput::read(&launch.rows, &take());
 	println!("  log: {}\n  console: {}", launch.log.display(), launch.console.display());
 	for error in &output.errors {
@@ -123,14 +173,14 @@ fn run_group(options: &Options, collector: Option<&Collector>, group: &Group, di
 			Some(section) => {
 				problems.extend(judge(test, section, options.bless)?);
 				if options.bless {
-					bless(test, section, options.engine.name(), &mut problems)?;
+					bless(test, section, engine.name(), &mut problems)?;
 				}
 				write_lines(&results.join(format!("{}.txt", test.name)), &section.lines)?;
 			}
 			None if output.begun => problems.push("no output: it never ran".to_string()),
 			None => {}
 		}
-		verdicts.push(Verdict { name: test.name.clone(), problems });
+		verdicts.push(Verdict { name: test.name.clone(), problems, lines: section.map(|s| s.lines.clone()) });
 	}
 	Ok(verdicts)
 }
@@ -238,6 +288,29 @@ mod tests {
 		let test = test_in(&dir, Some("PROBE a = integer 1\nPROBE_SECTION_FAIL boom\n"));
 		let problems = judge(&test, &section(&["PROBE a = integer 1", "PROBE_SECTION_FAIL boom"]), false).unwrap();
 		assert_eq!(problems, ["PROBE_SECTION_FAIL boom"]);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn the_engines_are_compared_test_by_test() {
+		let dir = dir("engines");
+		let (mut a, mut b) = (test_in(&dir, None), test_in(&dir, None));
+		b.name = "u".to_string();
+		a.name = "t".to_string();
+		let verdict = |name: &str, lines: Option<&[&str]>| Verdict {
+			name: name.to_string(),
+			problems: Vec::new(),
+			lines: lines.map(|l| l.iter().map(|s| s.to_string()).collect()),
+		};
+		// Launch order differs from test order; u didn't run on the second engine.
+		let first = [verdict("u", Some(&["PROBE x = integer 1"])), verdict("t", Some(&["PROBE_SECTION_FAIL e", "PROBE a = integer 1"]))];
+		let second = [verdict("t", Some(&["PROBE a = float 1"])), verdict("u", None)];
+		let verdicts = compare_engines(&[a, b], &first, &second, ["original", "modern"], &Divergences::default());
+		assert_eq!(verdicts.len(), 2);
+		assert_eq!(verdicts[0].name, "t (original vs modern)");
+		assert_eq!(verdicts[0].problems.len(), 1, "{:?}", verdicts[0].problems);
+		assert!(verdicts[0].problems[0].contains("original: integer 1"), "{:?}", verdicts[0].problems);
+		assert_eq!(verdicts[1].problems, ["not compared: it didn't run on both"]);
 		let _ = fs::remove_dir_all(&dir);
 	}
 
